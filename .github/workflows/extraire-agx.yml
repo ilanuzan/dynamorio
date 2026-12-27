@@ -34,7 +34,7 @@ jobs:
           cd /mnt/w && mkdir -p dl
           ./ipsw download ipsw --device iPhone17,1 --version ${{ matrix.version }} --confirm --output dl 2>&1 | tail -5
           ls -la dl; df -h /mnt | tail -1
-      - name: Extraction des bundles AGXMetal* (pilote GPU : MTLTextureLayout copyFromLinearBytes...)
+      - name: "Extraction des bundles AGXMetal (pilote GPU, MTLTextureLayout copyFromLinearBytes)"
         run: |
           cd /mnt/w && mkdir -p sortie
           I=$(ls dl/*.ipsw | head -1); echo "ipsw: $I"
