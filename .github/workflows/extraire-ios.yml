@@ -1,0 +1,45 @@
+name: extraire-frameworks-ios
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/extraire-ios.yml']
+permissions:
+  contents: read
+jobs:
+  extraire:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['27.3.1', '27.3', '27.2']
+    steps:
+      - name: Outil ipsw (Linux)
+        run: |
+          V=$(curl -s https://api.github.com/repos/blacktop/ipsw/releases/latest | grep -o '"tag_name": "v[^"]*"' | cut -d'"' -f4)
+          curl -sL "https://github.com/blacktop/ipsw/releases/download/$V/ipsw_${V#v}_linux_x86_64.tar.gz" | tar xz ipsw
+          ./ipsw version
+      - name: Téléchargement partiel du cache dyld (iPhone17,1, iOS ${{ matrix.version }})
+        run: |
+          mkdir -p dl && cd dl
+          ../ipsw download ipsw --device iPhone17,1 --version ${{ matrix.version }} --dyld --dyld-arch arm64e --confirm 2>&1 | tail -20
+          find . -type f | head; du -sh .
+      - name: Extraction des bibliothèques
+        run: |
+          C=$(find dl -name 'dyld_shared_cache_arm64e' -type f | head -1); echo "cache: $C"
+          ./ipsw dyld info "$C" 2>&1 | head -30
+          mkdir -p sortie
+          for L in ImageIO AppleJPEG CoreGraphics ModelIO libxml2.2.dylib libxslt.1.dylib CoreMedia AudioToolbox AudioCodecs CoreText QuickLook OfficeImport RawCamera MediaToolbox VideoToolbox; do
+            ./ipsw dyld extract "$C" "$L" --output sortie 2>&1 | tail -1 || true
+          done
+          find sortie -type f -exec ls -la {} \; | awk '{print $5, $9}'
+          ./ipsw dyld info "$C" --dylibs 2>/dev/null | grep -iE "(ImageIO|AppleJPEG|CoreGraphics|ModelIO|libxml2|libxslt|CoreMedia|AudioToolbox|AudioCodecs|CoreText|QuickLook|OfficeImport|RawCamera|MediaToolbox|VideoToolbox)" | tee sortie/versions_frameworks.txt
+          for f in $(find sortie -type f); do
+            echo "== $f"; strings -n 8 "$f" | grep -iE "libpng version|LIBTIFF, Version|giflib|WebP (decoder|encoder)|libwebp|libjxl|JPEG XL|OpenEXR|usd[_ ]version|pxr|libxml2 [0-9]|libxslt [0-9]|opus_get_version|libopus|FLAC [0-9]|zlib [0-9]|ICU [0-9]|libjpeg|jpeg-turbo|Copyright.*(Glenn|Randers|Leffler|Sam Lantinga|Google|Pixar|Xiph)" | sort -u | head -40
+          done | tee sortie/versions_tiers.txt
+          du -sh sortie
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frameworks-ios-${{ matrix.version }}-${{ github.run_number }}
+          path: sortie
+          compression-level: 6
