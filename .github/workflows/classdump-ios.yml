@@ -1,0 +1,47 @@
+name: classdump-ios
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/classdump-ios.yml']
+permissions:
+  contents: read
+jobs:
+  extraire:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['27.2', '27.3']
+    steps:
+      - name: Outil ipsw (Linux)
+        run: |
+          V=$(curl -s https://api.github.com/repos/blacktop/ipsw/releases/latest | grep -o '"tag_name": "v[^"]*"' | cut -d'"' -f4)
+          curl -sL "https://github.com/blacktop/ipsw/releases/download/$V/ipsw_${V#v}_linux_x86_64.tar.gz" | tar xz ipsw
+          ./ipsw version
+      - name: apfs-fuse (montage du DMG par ipsw)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq fuse3 libfuse3-dev bzip2 libbz2-dev cmake clang libattr1-dev zlib1g-dev >/dev/null
+          git clone -q --recursive https://github.com/sgan81/apfs-fuse.git && cd apfs-fuse && mkdir build && cd build
+          cmake -DCMAKE_BUILD_TYPE=Release .. >/dev/null && make -j4 2>&1 | tail -2
+          sudo cp apfs-fuse apfsutil /usr/local/bin/ && sudo modprobe fuse || true; ls -la /dev/fuse; apfs-fuse 2>&1 | head -2 || true
+      - name: Téléchargement partiel du cache dyld (iPhone17,1, iOS ${{ matrix.version }})
+        run: |
+          mkdir -p dl && cd dl
+          ../ipsw download ipsw --device iPhone17,1 --version ${{ matrix.version }} --dyld --dyld-arch arm64e --confirm 2>&1 | tail -20
+          find . -type f | head; du -sh .
+      - name: class-dump (methodes Objective-C avec adresses) de la pile 3D
+        run: |
+          C=$(find dl -name 'dyld_shared_cache_arm64e' -type f | head -1); echo "cache: $C"; [ -n "$C" ] || { echo "cache absent"; exit 1; }
+          mkdir -p sortie
+          for L in ModelIO RealityIO SceneKit AssetViewer QuickLookThumbnailing QuickLookUIService; do
+            ./ipsw class-dump "$C" "$L" --re -V > "sortie/classdump_$L.txt" 2>"sortie/classdump_$L.err" || true
+            wc -l "sortie/classdump_$L.txt"
+          done
+          ./ipsw dyld info "$C" --dylibs 2>/dev/null | grep -iE "ModelIO|RealityIO|SceneKit|AssetViewer|QuickLook" > sortie/versions.txt || true
+          du -sh sortie
+      - uses: actions/upload-artifact@v4
+        with:
+          name: classdump-ios-${{ matrix.version }}-${{ github.run_number }}
+          path: sortie
+          compression-level: 6
