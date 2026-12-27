@@ -1,0 +1,7 @@
+# adresse_hex nombre_instructions commentaire   (ImageIO iOS 27.3.1, cache arm64e)
+0x187E29A14 110 OFDDocument::createFont
+0x187E27514 230 OFDSignatureObject::drawInContext
+0x187E28D88 80 OFDDocument::extractResources
+0x187E5966C 90 OFDContainer::copyFileContent
+0x187E266FC 110 OFDContainer::initializeFiles
+0x187E26C94 210 OFDTemplate::parseXML
