@@ -1,6 +1,8 @@
 name: extraire-frameworks-macos
 on:
   workflow_dispatch:
+  push:
+    paths: ['.github/workflows/extraire-frameworks.yml']
 permissions:
   contents: read
 jobs:
