@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: ['27.3.1', '27.3', '27.2']
+        version: ['27.3.1']
     steps:
       - name: Outil ipsw (Linux)
         run: |
@@ -44,6 +44,23 @@ jobs:
             echo "== $f"; strings -n 8 "$f" | grep -iE "libpng version|LIBTIFF, Version|giflib|WebP (decoder|encoder)|libwebp|libjxl|JPEG XL|OpenEXR|usd[_ ]version|pxr|libxml2 [0-9]|libxslt [0-9]|opus_get_version|libopus|FLAC [0-9]|zlib [0-9]|ICU [0-9]|libjpeg|jpeg-turbo|Copyright.*(Glenn|Randers|Leffler|Sam Lantinga|Google|Pixar|Xiph)" | sort -u | head -40
           done | tee sortie/versions_tiers.txt
           du -sh sortie
+      - name: Qui utilise le moteur OFD d'ImageIO ? (importateurs + chaînes dans tout le cache)
+        run: |
+          C=$(find dl -name 'dyld_shared_cache_arm64e' -type f | head -1)
+          mkdir -p sortie/ofd
+          ./ipsw dyld str "$C" "ofd" 2>/dev/null | head -200 > sortie/ofd/chaines_ofd.txt || true
+          ./ipsw dyld str "$C" "OFDCreatePDFDataFromURL" 2>/dev/null | head -50 > sortie/ofd/chaines_OFDCreatePDF.txt || true
+          ./ipsw dyld imports "$C" ImageIO 2>/dev/null > sortie/ofd/importateurs_ImageIO.txt || true
+          wc -l sortie/ofd/*.txt
+          for L in $(grep -oE "[A-Za-z0-9_.+-]+$" sortie/ofd/importateurs_ImageIO.txt | sed 's#.*/##' | sort -u | head -400); do
+            ./ipsw dyld extract "$C" "$L" --output /tmp/imp >/dev/null 2>&1 || continue
+            f=$(find /tmp/imp -type f -name "$L" | head -1); [ -n "$f" ] || continue
+            if llvm-objdump --macho --bind --lazy-bind --weak-bind "$f" 2>/dev/null | grep -q OFDCreatePDFDataFromURL || strings -n 10 "$f" | grep -q OFDCreatePDFDataFromURL; then echo "$L" | tee -a sortie/ofd/utilisateurs_OFDCreatePDFDataFromURL.txt; cp "$f" sortie/ofd/; fi
+            rm -rf /tmp/imp
+          done
+          # QuickLook et apercus
+          for L in QuickLook QuickLookThumbnailing QuickLookUI QuickLookSupport AssetViewer OfficeImport; do ./ipsw dyld extract "$C" "$L" --output sortie/ofd 2>&1 | tail -1 || true; done
+          du -sh sortie/ofd
       - uses: actions/upload-artifact@v4
         with:
           name: frameworks-ios-${{ matrix.version }}-${{ github.run_number }}
