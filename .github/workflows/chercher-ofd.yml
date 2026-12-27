@@ -1,0 +1,38 @@
+name: chercher-ofd-ios
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/chercher-ofd.yml']
+permissions:
+  contents: read
+jobs:
+  chercher:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - name: Outil ipsw + apfs-fuse
+        run: |
+          V=$(curl -s https://api.github.com/repos/blacktop/ipsw/releases/latest | grep -o '"tag_name": "v[^"]*"' | cut -d'"' -f4)
+          curl -sL "https://github.com/blacktop/ipsw/releases/download/$V/ipsw_${V#v}_linux_x86_64.tar.gz" | tar xz ipsw
+          sudo apt-get update -qq && sudo apt-get install -y -qq fuse3 libfuse3-dev bzip2 libbz2-dev cmake clang libattr1-dev zlib1g-dev >/dev/null
+          git clone -q --recursive https://github.com/sgan81/apfs-fuse.git && cd apfs-fuse && mkdir build && cd build && cmake -DCMAKE_BUILD_TYPE=Release .. >/dev/null && make -j4 2>&1 | tail -1 && sudo cp apfs-fuse apfsutil /usr/local/bin/
+      - name: Fichiers du système de fichiers iOS 27.3.1 dont le chemin contient ofd / QuickLook / Preview
+        run: |
+          mkdir -p sortie
+          U="https://updates.cdn-apple.com/2026FallFCS/b43ae717-54e3-486d-a78d-82580daef75d/iPhone17,1_27.3.1_24C101_Restore.ipsw"
+          ./ipsw extract --remote "$U" --files --pattern '(?i)(ofd|quicklook|qlpreview|previewui|thumbnail)' --output sortie 2>&1 | grep -vE "^\s*•\s+Created" | tail -20
+          find sortie -type f | sed 's#^sortie/##' | sort > sortie/liste_fichiers.txt; wc -l sortie/liste_fichiers.txt; head -100 sortie/liste_fichiers.txt
+          echo "== binaires Mach-O referencant OFDCreatePDFDataFromURL ou public.ofd"
+          for f in $(find sortie -type f -size +20k); do
+            if head -c 4 "$f" | grep -qP '\xcf\xfa\xed\xfe|\xca\xfe\xba\xbe'; then
+              if strings -n 8 "$f" | grep -qE "OFDCreatePDFDataFromURL|public\.ofd|\.ofd"; then echo "$f"; strings -n 8 "$f" | grep -E "OFDCreatePDFDataFromURL|public\.ofd|\.ofd" | sort -u | head -5; fi
+            fi
+          done | tee sortie/references_ofd.txt
+          # plist des extensions QuickLook : types pris en charge
+          for p in $(find sortie -name Info.plist | grep -iE "quicklook|preview"); do echo "== $p"; ./ipsw plist "$p" 2>/dev/null | grep -iE "ofd|QLSupportedContentTypes|UTTypeIdentifier|public\." | head -20; done | tee sortie/plists_quicklook.txt
+          du -sh sortie
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ofd-recherche-${{ github.run_number }}
+          path: sortie
+          compression-level: 6
