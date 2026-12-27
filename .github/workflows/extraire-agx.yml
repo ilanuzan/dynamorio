@@ -1,0 +1,65 @@
+name: extraire-pilote-agx-ios
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/extraire-agx.yml']
+permissions:
+  contents: read
+jobs:
+  extraire:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['27.3.1']
+    steps:
+      - name: Espace de travail sur /mnt (le disque racine est trop petit pour un IPSW complet)
+        run: |
+          sudo mkdir -p /mnt/w && sudo chown "$USER" /mnt/w && df -h / /mnt | tail -2
+      - name: Outil ipsw (Linux)
+        run: |
+          cd /mnt/w
+          V=$(curl -s https://api.github.com/repos/blacktop/ipsw/releases/latest | grep -o '"tag_name": "v[^"]*"' | cut -d'"' -f4)
+          curl -sL "https://github.com/blacktop/ipsw/releases/download/$V/ipsw_${V#v}_linux_x86_64.tar.gz" | tar xz ipsw
+          ./ipsw version
+      - name: apfs-fuse (montage du DMG par ipsw)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq fuse3 libfuse3-dev bzip2 libbz2-dev cmake clang libattr1-dev zlib1g-dev >/dev/null
+          cd /mnt/w && git clone -q --recursive https://github.com/sgan81/apfs-fuse.git && cd apfs-fuse && mkdir build && cd build
+          cmake -DCMAKE_BUILD_TYPE=Release .. >/dev/null && make -j4 2>&1 | tail -2
+          sudo cp apfs-fuse apfsutil /usr/local/bin/ && sudo modprobe fuse || true
+      - name: Téléchargement de l'IPSW complet (iPhone17,1, iOS ${{ matrix.version }})
+        run: |
+          cd /mnt/w && mkdir -p dl
+          ./ipsw download ipsw --device iPhone17,1 --version ${{ matrix.version }} --confirm --output dl 2>&1 | tail -5
+          ls -la dl; df -h /mnt | tail -1
+      - name: Extraction des bundles AGXMetal* (pilote GPU : MTLTextureLayout copyFromLinearBytes...)
+        run: |
+          cd /mnt/w && mkdir -p sortie
+          I=$(ls dl/*.ipsw | head -1); echo "ipsw: $I"
+          ./ipsw extract --files --pattern '(?i)AGXMetal' --output sortie "$I" 2>&1 | tail -20 || true
+          # repli : lister le contenu du DMG système si rien n'est sorti
+          if [ -z "$(find sortie -type f | head -1)" ]; then
+            ./ipsw extract --dmg fs --output sortie "$I" 2>&1 | tail -5 || true
+            D=$(find sortie -name '*.dmg' | head -1); echo "dmg: $D"
+            if [ -n "$D" ]; then
+              mkdir -p /mnt/w/mnt && sudo apfs-fuse -o allow_other "$D" /mnt/w/mnt 2>&1 | tail -2 || true
+              find /mnt/w/mnt -iname 'AGXMetal*' -maxdepth 6 2>/dev/null | head -50
+              mkdir -p sortie/agx && for b in $(find /mnt/w/mnt/root/System/Library/Extensions -maxdepth 1 -iname 'AGXMetal*' 2>/dev/null); do
+                n=$(basename "$b"); cp -r "$b" "sortie/agx/$n" 2>/dev/null || true
+              done
+              sudo umount /mnt/w/mnt || true; rm -f "$D"
+            fi
+          fi
+          find sortie -type f -size +1M -exec ls -la {} \; | awk '{print $5, $9}' | head -50
+          # premier reperage : les selecteurs de copie dans chaque Mach-O du pilote
+          for f in $(find sortie -type f -size +1M); do
+            echo "== $f"; strings -n 12 "$f" | grep -i 'copyFromLinearBytes\|toTextureMemory\|copyFromTextureMemory\|watermark' | sort -u | head -20
+          done | tee sortie/selecteurs_agx.txt
+          du -sh sortie
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agx-ios-${{ matrix.version }}-${{ github.run_number }}
+          path: /mnt/w/sortie
+          compression-level: 6
