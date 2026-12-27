@@ -58,10 +58,10 @@ jobs:
           mkdir -p seeds && cp ../dav1d/seeds/*.ivf seeds/ && cp ../dav1d/seeds2/id:* seeds/ 2>/dev/null || true
           IN=seeds; [ -d afl_out/m/queue ] && IN=-
           B=tests/libfuzzer/dav1d_fuzzer
-          timeout 19800 afl-fuzz -i $IN -o afl_out -M m -c dav1d/b_cmplog/$B -l 2AT -w dav1d/b_asan/$B -x ../dav1d/av1.dict -p explore -t 2000+ -m none -- dav1d/b_main/$B >/dev/null 2>&1 &
+          timeout 17400 afl-fuzz -i $IN -o afl_out -M m -c dav1d/b_cmplog/$B -l 2AT -w dav1d/b_asan/$B -x ../dav1d/av1.dict -p explore -t 2000+ -m none -- dav1d/b_main/$B >/dev/null 2>&1 &
           sleep 3
-          timeout 19800 afl-fuzz -i $IN -o afl_out -S s1 -x ../dav1d/av1.dict -p rare -t 2000+ -m none -- dav1d/b_ngram/$B >/dev/null 2>&1 &
-          timeout 19800 afl-fuzz -i $IN -o afl_out -S s2 -x ../dav1d/av1.dict -p coe -L 0 -t 2000+ -m none -- dav1d/b_main/$B >/dev/null 2>&1 &
+          timeout 17400 afl-fuzz -i $IN -o afl_out -S s1 -x ../dav1d/av1.dict -p rare -t 2000+ -m none -- dav1d/b_ngram/$B >/dev/null 2>&1 &
+          timeout 17400 afl-fuzz -i $IN -o afl_out -S s2 -x ../dav1d/av1.dict -p coe -L 0 -t 2000+ -m none -- dav1d/b_main/$B >/dev/null 2>&1 &
           while pgrep -x afl-fuzz >/dev/null; do sleep 600; grep -hE "execs_done|corpus_count|saved_crashes|bitmap_cvg" afl_out/m/fuzzer_stats | tr '\n' ' '; echo; done
       - name: Triage des plantages (ASan)
         if: always()

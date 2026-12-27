@@ -57,10 +57,10 @@ jobs:
         run: |
           cd work; IN=../openh264/seeds; [ -d afl_out/m/queue ] && IN=-
           export AFL_CUSTOM_MUTATOR_LIBRARY=$PWD/mut264.so
-          timeout 19800 afl-fuzz -i $IN -o afl_out -M m -c ./a_cmplog -l 2AT -w ./a_asan -x ../openh264/h264.dict -p explore -t 2000+ -m none -- ./a_main >/dev/null 2>&1 &
+          timeout 17400 afl-fuzz -i $IN -o afl_out -M m -c ./a_cmplog -l 2AT -w ./a_asan -x ../openh264/h264.dict -p explore -t 2000+ -m none -- ./a_main >/dev/null 2>&1 &
           sleep 3
-          timeout 19800 afl-fuzz -i $IN -o afl_out -S s1 -x ../openh264/h264.dict -p rare -t 2000+ -m none -- ./a_laf >/dev/null 2>&1 &
-          timeout 19800 afl-fuzz -i $IN -o afl_out -S s2 -x ../openh264/h264.dict -p coe -L 0 -t 2000+ -m none -- ./a_ngram >/dev/null 2>&1 &
+          timeout 17400 afl-fuzz -i $IN -o afl_out -S s1 -x ../openh264/h264.dict -p rare -t 2000+ -m none -- ./a_laf >/dev/null 2>&1 &
+          timeout 17400 afl-fuzz -i $IN -o afl_out -S s2 -x ../openh264/h264.dict -p coe -L 0 -t 2000+ -m none -- ./a_ngram >/dev/null 2>&1 &
           while pgrep -x afl-fuzz >/dev/null; do sleep 600; grep -hE "execs_done|corpus_count|saved_crashes|bitmap_cvg" afl_out/m/fuzzer_stats | tr '\n' ' '; echo; done
       - name: Triage des plantages (ASan)
         if: always()
