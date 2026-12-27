@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   extraire:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 40
     steps:
       - name: Système
@@ -15,11 +15,12 @@ jobs:
       - name: Outil ipsw
         run: |
           V=$(curl -s https://api.github.com/repos/blacktop/ipsw/releases/latest | grep -o '"tag_name": "v[^"]*"' | cut -d'"' -f4)
-          curl -sL "https://github.com/blacktop/ipsw/releases/download/$V/ipsw_${V#v}_macOS_arm64.tar.gz" | tar xz ipsw
+          curl -sL "https://github.com/blacktop/ipsw/releases/download/$V/ipsw_${V#v}_macOS_$(uname -m).tar.gz" | tar xz ipsw
           ./ipsw version
       - name: Extraction depuis le cache dyld
         run: |
-          C=$(ls /System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld/dyld_shared_cache_arm64e 2>/dev/null || ls /System/Library/dyld/dyld_shared_cache_arm64e)
+          ARCH=$(uname -m); [ "$ARCH" = arm64 ] && ARCH=arm64e || ARCH=x86_64h
+          C=$(ls /System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld/dyld_shared_cache_${ARCH} 2>/dev/null || ls /System/Library/dyld/dyld_shared_cache_${ARCH})
           mkdir -p sortie
           for L in ImageIO AppleJPEG CoreGraphics ModelIO libxml2.2.dylib libxslt.1.dylib CoreMedia AudioToolbox AudioCodecs CoreText QuickLook OfficeImport RawCamera; do
             ./ipsw dyld extract "$C" "$L" --output sortie 2>&1 | tail -1 || true
