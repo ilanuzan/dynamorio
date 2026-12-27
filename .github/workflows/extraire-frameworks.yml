@@ -1,0 +1,37 @@
+name: extraire-frameworks-macos
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  extraire:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - name: Système
+        run: sw_vers; uname -m; ls /System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld/ 2>/dev/null || ls /System/Library/dyld/
+      - name: Outil ipsw
+        run: |
+          V=$(curl -s https://api.github.com/repos/blacktop/ipsw/releases/latest | grep -o '"tag_name": "v[^"]*"' | cut -d'"' -f4)
+          curl -sL "https://github.com/blacktop/ipsw/releases/download/$V/ipsw_${V#v}_macOS_arm64.tar.gz" | tar xz ipsw
+          ./ipsw version
+      - name: Extraction depuis le cache dyld
+        run: |
+          C=$(ls /System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld/dyld_shared_cache_arm64e 2>/dev/null || ls /System/Library/dyld/dyld_shared_cache_arm64e)
+          mkdir -p sortie
+          for L in ImageIO AppleJPEG CoreGraphics ModelIO libxml2.2.dylib libxslt.1.dylib CoreMedia AudioToolbox AudioCodecs CoreText QuickLook OfficeImport RawCamera; do
+            ./ipsw dyld extract "$C" "$L" --output sortie 2>&1 | tail -1 || true
+          done
+          find sortie -type f | head -40
+          # Versions des composants tiers embarqués
+          for f in $(find sortie -type f); do
+            echo "== $f"; strings -n 8 "$f" | grep -iE "libpng version|LIBTIFF, Version|giflib|WebP (decoder|encoder)|libwebp|libjxl|JPEG XL|OpenEXR|usd[_ ]version|pxr|libxml2 [0-9]|libxslt [0-9]|opus_get_version|libopus|FLAC [0-9]|zlib [0-9]|ICU [0-9]|libjpeg|jpeg-turbo" | sort -u | head -40
+          done | tee sortie/versions_tiers.txt
+          ./ipsw macho info sortie/ImageIO* 2>/dev/null | grep -iE "Version|LC_BUILD|minos|sdk" | head
+          ./ipsw dyld info "$C" --dylibs 2>/dev/null | grep -iE " (ImageIO|AppleJPEG|CoreGraphics|ModelIO|libxml2|libxslt|CoreMedia|AudioToolbox|AudioCodecs|CoreText|QuickLook|OfficeImport|RawCamera)" | head -20 | tee sortie/versions_frameworks.txt
+          du -sh sortie
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frameworks-macos-${{ github.run_number }}
+          path: sortie
+          compression-level: 6
