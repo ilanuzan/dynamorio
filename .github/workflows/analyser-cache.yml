@@ -28,22 +28,14 @@ jobs:
       - name: Analyses
         run: |
           C=$(find dl -name 'dyld_shared_cache_arm64e' -type f | head -1); echo "cache: $C"; mkdir -p sortie
-          ./ipsw dyld xref --help 2>&1 | head -30 | tee sortie/aide_xref.txt
-          ./ipsw dyld disass --help 2>&1 | head -40 | tee sortie/aide_disass.txt
-          ./ipsw dyld a2s --help 2>&1 | head -20 | tee sortie/aide_a2s.txt
-          echo "== a2s" | tee sortie/a2s.txt
-          for A in 0x1881333E0 0x188133BB0 0x18801E340 0x18801D320 0x18801B7E0 0x1881548A0 0x18813F500 0x18816A4C0 0x188012A40 0x188019190 0x18816ACA0 0x18816AC80 0x18816ACB0 0x18816ACC0 0x18816ACD0 0x188145270 0x18813C470 0x18813C390 0x18813F870 0x18813F880 0x18816A910 0x188151230 0x18813C2A0 0x18813EF60; do
-            echo "-- $A"; ./ipsw dyld a2s "$C" $A 2>&1 | tail -3
-          done | tee -a sortie/a2s.txt
-          echo "== symaddr" | tee sortie/symaddr.txt
-          for S in _CGImageTextureDataGetOffsetWithBlock _CGImageTextureDataGetDataWithBlock _CGImageProviderCopyImageTextureData _CGImageTextureDataCreate; do
-            echo "-- $S"; ./ipsw dyld symaddr "$C" $S 2>&1 | tail -4
-          done | tee -a sortie/symaddr.txt
-          echo "== xref QuartzCore -> GetOffsetWithBlock / CopyImageTextureData" | tee sortie/xref.txt
-          for A in 0x183b6ab44 0x183b78f78 0x183e4c068; do
-            echo "-- $A"; ./ipsw dyld xref "$C" $A --image QuartzCore 2>&1 | tail -40
-            echo "-- $A (tout le cache, peut etre long)"; timeout 900 ./ipsw dyld xref "$C" $A --all 2>&1 | tail -60 || true
-          done | tee -a sortie/xref.txt
+          # 1) resoudre les tremplins (stub islands) appeles par ImageIO : 4 instructions chacun, cibles symbolisees
+          for A in 0x1881333E0 0x188133BB0 0x18801E340 0x18801D320 0x18801B7E0 0x1881548A0 0x18813F500 0x18816A4C0 0x188012A40 0x188019190 0x18816ACA0 0x18816AC80 0x18816ACB0 0x18816ACC0 0x18816ACD0 0x18816A910 0x18813C470 0x188151230; do
+            echo "-- $A"; ./ipsw dyld disass "$C" --vaddr $A --count 6 --demangle 2>&1 | grep -v "parsing\|Saving\|Loading" | tail -8
+          done | tee sortie/tremplins_imageio.txt
+          # 2) desassemblage complet symbolise de QuartzCore (pour retrouver les appels a CGImageTextureData*)
+          time ./ipsw dyld disass "$C" --image QuartzCore --demangle 2>sortie/quartzcore_disass.err > sortie/QuartzCore_27.3.1.asm || true
+          ls -la sortie; grep -n "CGImageTextureData\|CGImageProviderCopyImageTextureData" sortie/QuartzCore_27.3.1.asm | head -100 | tee sortie/appels_texture_quartzcore.txt
+          gzip -9 sortie/QuartzCore_27.3.1.asm
           du -sh sortie
       - uses: actions/upload-artifact@v4
         with:
