@@ -1,0 +1,251 @@
+diff --git a/codec/decoder/core/inc/decode_slice.h b/codec/decoder/core/inc/decode_slice.h
+index f7197abb..8d2b0616 100644
+--- a/codec/decoder/core/inc/decode_slice.h
++++ b/codec/decoder/core/inc/decode_slice.h
+@@ -37,6 +37,10 @@
+ 
+ namespace WelsDec {
+ 
++// Raw byte size of one 4:2:0 8-bit I_PCM macroblock copied verbatim from the
++// bitstream: 16x16 luma + 2 x (8x8) chroma.
++#define I_PCM_MB_SIZE_IN_BYTE (16 * 16 + 2 * (8 * 8))
++
+ int32_t WelsActualDecodeMbCavlcISlice (PWelsDecoderContext pCtx);
+ int32_t WelsDecodeMbCavlcISlice (PWelsDecoderContext pCtx, PNalUnit pNalCur, uint32_t& uiEosFlag);
+ 
+diff --git a/codec/decoder/core/src/au_parser.cpp b/codec/decoder/core/src/au_parser.cpp
+index 91f89b43..df91a9d3 100644
+--- a/codec/decoder/core/src/au_parser.cpp
++++ b/codec/decoder/core/src/au_parser.cpp
+@@ -1374,6 +1374,8 @@ int32_t ParsePps (PWelsDecoderContext pCtx, PPps pPpsList, PBitStringAux pBsAux,
+     case 0:
+       for (iTmp = 0; iTmp < pPps->uiNumSliceGroups; iTmp++) {
+         WELS_READ_VERIFY (BsGetUe (pBsAux, &uiCode)); //run_length_minus1[ iGroup ]
++        WELS_CHECK_SE_UPPER_ERROR (uiCode, MAX_MB_SIZE - 1, "run_length_minus1",
++                                   GENERATE_ERROR_NO (ERR_LEVEL_PARAM_SETS, ERR_INFO_INVALID_SLICEGROUP));
+         pPps->uiRunLength[iTmp] = RUN_LENGTH_OFFSET + uiCode;
+       }
+       break;
+diff --git a/codec/decoder/core/src/decode_slice.cpp b/codec/decoder/core/src/decode_slice.cpp
+index d06a7d77..d8750a24 100644
+--- a/codec/decoder/core/src/decode_slice.cpp
++++ b/codec/decoder/core/src/decode_slice.cpp
+@@ -1845,6 +1845,13 @@ int32_t WelsActualDecodeMbCavlcISlice (PWelsDecoderContext pCtx) {
+     //step 1: locating bit-stream pointer [must align into integer byte]
+     pBs->pCurBuf -= iIndex;
+ 
++    //bounds check: I_PCM copies I_PCM_MB_SIZE_IN_BYTE (256 luma + 128 chroma) bytes
++    //directly from the bitstream buffer; reject when fewer bytes remain to avoid
++    //an out-of-bounds read (mirrors ParseIPCMInfoCabac).
++    if (pBs->pEndBuf - pBs->pCurBuf < I_PCM_MB_SIZE_IN_BYTE) {
++      return GENERATE_ERROR_NO (ERR_LEVEL_MB_DATA, ERR_INFO_BS_INCOMPLETE);
++    }
++
+     //step 2: copy pixel from bit-stream into fdec [reconstruction]
+     pTmpBsBuf = pBs->pCurBuf;
+     if (!pCtx->pParam->bParseOnly) {
+@@ -1865,7 +1872,7 @@ int32_t WelsActualDecodeMbCavlcISlice (PWelsDecoderContext pCtx) {
+       }
+     }
+ 
+-    pBs->pCurBuf += 384;
++    pBs->pCurBuf += I_PCM_MB_SIZE_IN_BYTE;
+ 
+     //step 3: update QP and pNonZeroCount
+     pCurDqLayer->pLumaQp[iMbXy] = 0;
+@@ -2186,6 +2193,13 @@ int32_t WelsActualDecodeMbCavlcPSlice (PWelsDecoderContext pCtx) {
+       //step 1: locating bit-stream pointer [must align into integer byte]
+       pBs->pCurBuf -= iIndex;
+ 
++      //bounds check: I_PCM copies I_PCM_MB_SIZE_IN_BYTE (256 luma + 128 chroma) bytes
++      //directly from the bitstream buffer; reject when fewer bytes remain to avoid
++      //an out-of-bounds read (mirrors ParseIPCMInfoCabac).
++      if (pBs->pEndBuf - pBs->pCurBuf < I_PCM_MB_SIZE_IN_BYTE) {
++        return GENERATE_ERROR_NO (ERR_LEVEL_MB_DATA, ERR_INFO_BS_INCOMPLETE);
++      }
++
+       //step 2: copy pixel from bit-stream into fdec [reconstruction]
+       pTmpBsBuf = pBs->pCurBuf;
+       if (!pCtx->pParam->bParseOnly) {
+@@ -2207,7 +2221,7 @@ int32_t WelsActualDecodeMbCavlcPSlice (PWelsDecoderContext pCtx) {
+         }
+       }
+ 
+-      pBs->pCurBuf += 384;
++      pBs->pCurBuf += I_PCM_MB_SIZE_IN_BYTE;
+ 
+       //step 3: update QP and pNonZeroCount
+       pCurDqLayer->pLumaQp[iMbXy] = 0;
+@@ -2730,6 +2744,13 @@ int32_t WelsActualDecodeMbCavlcBSlice (PWelsDecoderContext pCtx) {
+       //step 1: locating bit-stream pointer [must align into integer byte]
+       pBs->pCurBuf -= iIndex;
+ 
++      //bounds check: I_PCM copies I_PCM_MB_SIZE_IN_BYTE (256 luma + 128 chroma) bytes
++      //directly from the bitstream buffer; reject when fewer bytes remain to avoid
++      //an out-of-bounds read (mirrors ParseIPCMInfoCabac).
++      if (pBs->pEndBuf - pBs->pCurBuf < I_PCM_MB_SIZE_IN_BYTE) {
++        return GENERATE_ERROR_NO (ERR_LEVEL_MB_DATA, ERR_INFO_BS_INCOMPLETE);
++      }
++
+       //step 2: copy pixel from bit-stream into fdec [reconstruction]
+       pTmpBsBuf = pBs->pCurBuf;
+       if (!pCtx->pParam->bParseOnly) {
+@@ -2751,7 +2772,7 @@ int32_t WelsActualDecodeMbCavlcBSlice (PWelsDecoderContext pCtx) {
+         }
+       }
+ 
+-      pBs->pCurBuf += 384;
++      pBs->pCurBuf += I_PCM_MB_SIZE_IN_BYTE;
+ 
+       //step 3: update QP and pNonZeroCount
+       pCurDqLayer->pLumaQp[iMbXy] = 0;
+diff --git a/codec/decoder/core/src/decoder.cpp b/codec/decoder/core/src/decoder.cpp
+index 18a97747..c3d8adba 100644
+--- a/codec/decoder/core/src/decoder.cpp
++++ b/codec/decoder/core/src/decoder.cpp
+@@ -846,6 +846,10 @@ int32_t WelsDecodeBs (PWelsDecoderContext pCtx, const uint8_t* kpBsBuf, const in
+             return pCtx->iErrorCode;
+           }
+ 
++          if (pCtx->iErrorCode != ERR_NONE && !(pCtx->iErrorCode & dsDataErrorConcealed)) {
++              return pCtx->iErrorCode;
++          }
++
+           pDstNal += (iDstIdx + 4); //init, increase 4 reserved zero bytes, used to store the next NAL
+           if ((iSrcLength - iSrcConsumed + 4) > (pRawData->pEnd - pDstNal)) {
+             pDstNal = pRawData->pCurPos = pRawData->pHead;
+diff --git a/codec/decoder/core/src/fmo.cpp b/codec/decoder/core/src/fmo.cpp
+index efaa1f11..14a6bcba 100644
+--- a/codec/decoder/core/src/fmo.cpp
++++ b/codec/decoder/core/src/fmo.cpp
+@@ -66,13 +66,18 @@ static inline int32_t FmoGenerateMbAllocMapType0 (PFmo pFmo, PPps pPps) {
+   do {
+     uint8_t uiGroup = 0;
+     do {
+-      const int32_t kiRunIdx = pPps->uiRunLength[uiGroup];
++      const uint32_t kuiRunIdx = pPps->uiRunLength[uiGroup];
++      // Reject zero or oversized run lengths before advancing i. A single run
++      // cannot legitimately exceed the total MB count; this also prevents any
++      // integer wrap of the map index with attacker-influenced values.
++      WELS_VERIFY_RETURN_IF (ERR_INFO_INVALID_PARAM,
++                 (0 == kuiRunIdx || kuiRunIdx > static_cast<uint32_t> (iMbNum)))
+       int32_t j = 0;
+       do {
+         pFmo->pMbAllocMap[i + j] = uiGroup;
+         ++ j;
+-      } while (j < kiRunIdx && i + j < iMbNum);
+-      i += kiRunIdx;
++      } while (j < static_cast<int32_t> (kuiRunIdx) && i + j < iMbNum);
++      i += static_cast<int32_t> (kuiRunIdx);
+       ++ uiGroup;
+     } while (uiGroup < uiNumSliceGroups && i < iMbNum);
+   } while (i < iMbNum);
+@@ -170,6 +175,13 @@ static inline int32_t FmoGenerateSliceGroup (PFmo pFmo, const PPps kpPps, const
+   if (0 == iErr) {      // well now
+     pFmo->iSliceGroupCount = kpPps->uiNumSliceGroups;
+     pFmo->iSliceGroupType  = kpPps->uiSliceGroupMapType;
++  } else {
++    // Map generation failed (e.g. a rejected/oversized run length). The map was
++    // allocated above but this FMO is not marked active, so UninitFmoList would
++    // never free it. Release it here to avoid a leak on the rejection path.
++    pMa->WelsFree (pFmo->pMbAllocMap, "_fmo->pMbAllocMap");
++    pFmo->pMbAllocMap = NULL;
++    pFmo->iCountMbNum = 0;
+   }
+ 
+   return iErr;
+diff --git a/codec/decoder/core/src/parse_mb_syn_cabac.cpp b/codec/decoder/core/src/parse_mb_syn_cabac.cpp
+index 177a5e82..4f77ec40 100644
+--- a/codec/decoder/core/src/parse_mb_syn_cabac.cpp
++++ b/codec/decoder/core/src/parse_mb_syn_cabac.cpp
+@@ -1523,7 +1523,7 @@ int32_t ParseIPCMInfoCabac (PWelsDecoderContext pCtx) {
+   pCurDqLayer->pDec->pMbType[iMbXy] = MB_TYPE_INTRA_PCM;
+   RestoreCabacDecEngineToBS (pCabacDecEngine, pBsAux);
+   intX_t iBytesLeft = pBsAux->pEndBuf - pBsAux->pCurBuf;
+-  if (iBytesLeft < 384) {
++  if (iBytesLeft < I_PCM_MB_SIZE_IN_BYTE) {
+     return GENERATE_ERROR_NO (ERR_LEVEL_MB_DATA, ERR_CABAC_NO_BS_TO_READ);
+   }
+   pPtrSrc = pBsAux->pCurBuf;
+@@ -1545,7 +1545,7 @@ int32_t ParseIPCMInfoCabac (PWelsDecoderContext pCtx) {
+     }
+   }
+ 
+-  pBsAux->pCurBuf += 384;
++  pBsAux->pCurBuf += I_PCM_MB_SIZE_IN_BYTE;
+ 
+   pCurDqLayer->pLumaQp[iMbXy] = 0;
+   pCurDqLayer->pChromaQp[iMbXy][0] = pCurDqLayer->pChromaQp[iMbXy][1] = 0;
+diff --git a/codec/decoder/plus/src/welsDecoderExt.cpp b/codec/decoder/plus/src/welsDecoderExt.cpp
+index 5957bce2..16973f81 100644
+--- a/codec/decoder/plus/src/welsDecoderExt.cpp
++++ b/codec/decoder/plus/src/welsDecoderExt.cpp
+@@ -165,6 +165,7 @@ CWelsDecoder::CWelsDecoder (void)
+     WelsLog (&m_pWelsTrace->m_sLogCtx, WELS_LOG_INFO, "CWelsDecoder::CWelsDecoder() entry");
+   }
+ 
++  memset (&m_sPictInfoList[0], 0, sizeof (m_sPictInfoList)); memset (&m_sReoderingStatus, 0, sizeof (m_sReoderingStatus));
+   ResetReorderingPictureBuffers (&m_sReoderingStatus, m_sPictInfoList, true);
+ 
+   m_iCpuCount = GetCPUCount();
+@@ -1038,7 +1039,7 @@ void CWelsDecoder::BufferingReadyPicture (PWelsDecoderContext pCtx, unsigned cha
+   if (pDstInfo->iBufferStatus == 0) {
+     return;
+   }
+-  m_bIsBaseline = pCtx->pSps->uiProfileIdc == 66 || pCtx->pSps->uiProfileIdc == 83;
++  m_bIsBaseline = pCtx->pSps->uiProfileIdc == 66 || pCtx->pSps->uiProfileIdc == 83 || (pCtx->pSps->sVui.bBitstreamRestrictionFlag && pCtx->pSps->sVui.uiMaxNumReorderFrames == 0);
+   if (!m_bIsBaseline) {
+     if (m_sReoderingStatus.iNumOfPicts && pCtx->pLastDecPicInfo->pPreviousDecodedPictureInDpb
+         && pCtx->pLastDecPicInfo->pPreviousDecodedPictureInDpb->bNewSeqBegin) {
+@@ -1075,8 +1076,10 @@ void CWelsDecoder::BufferingReadyPicture (PWelsDecoderContext pCtx, unsigned cha
+       memcpy (&m_sPictInfoList[i].sBufferInfo, pDstInfo, sizeof (SBufferInfo));
+       m_sPictInfoList[i].iPOC = pCtx->pSliceHeader->iPicOrderCntLsb;
+       m_sPictInfoList[i].uiDecodingTimeStamp = pCtx->uiDecodingTimeStamp;
++      if (pCtx->pLastDecPicInfo->pPreviousDecodedPictureInDpb) {
+       m_sPictInfoList[i].iPicBuffIdx = pCtx->pLastDecPicInfo->pPreviousDecodedPictureInDpb->iPicBuffIdx;
+       if (GetThreadCount (pCtx) <= 1) ++pCtx->pLastDecPicInfo->pPreviousDecodedPictureInDpb->iRefCount;
++      }
+       m_sPictInfoList[i].bLastGOP = false;
+       m_iLastBufferedIdx = i;
+       pDstInfo->iBufferStatus = 0;
+@@ -1126,8 +1129,7 @@ void CWelsDecoder::ReleaseBufferedReadyPicture (PWelsDecoderContext pCtx, unsign
+     ppDst[1] = pDstInfo->pDst[1];
+     ppDst[2] = pDstInfo->pDst[2];
+     m_sPictInfoList[m_sReoderingStatus.iPictInfoIndex].iPOC = IMinInt32;
+-    PPicture pPic = pPicBuff->ppPic[m_sPictInfoList[m_sReoderingStatus.iPictInfoIndex].iPicBuffIdx];
+-    --pPic->iRefCount;
++    { int32_t k = m_sPictInfoList[m_sReoderingStatus.iPictInfoIndex].iPicBuffIdx; if (k >= 0 && k < pPicBuff->iCapacity) --pPicBuff->ppPic[k]->iRefCount; }
+     m_sPictInfoList[m_sReoderingStatus.iPictInfoIndex].bLastGOP = false;
+     m_sReoderingStatus.iMinPOC = IMinInt32;
+     --m_sReoderingStatus.iNumOfPicts;
+@@ -1167,8 +1169,7 @@ void CWelsDecoder::ReleaseBufferedReadyPicture (PWelsDecoderContext pCtx, unsign
+       ppDst[1] = pDstInfo->pDst[1];
+       ppDst[2] = pDstInfo->pDst[2];
+       m_sPictInfoList[m_sReoderingStatus.iPictInfoIndex].iPOC = IMinInt32;
+-      PPicture pPic = pPicBuff->ppPic[m_sPictInfoList[m_sReoderingStatus.iPictInfoIndex].iPicBuffIdx];
+-      --pPic->iRefCount;
++      { int32_t k = m_sPictInfoList[m_sReoderingStatus.iPictInfoIndex].iPicBuffIdx; if (k >= 0 && k < pPicBuff->iCapacity) --pPicBuff->ppPic[k]->iRefCount; }
+       --m_sReoderingStatus.iNumOfPicts;
+     }
+     return;
+@@ -1210,8 +1211,7 @@ void CWelsDecoder::ReleaseBufferedReadyPicture (PWelsDecoderContext pCtx, unsign
+       ppDst[1] = pDstInfo->pDst[1];
+       ppDst[2] = pDstInfo->pDst[2];
+       m_sPictInfoList[m_sReoderingStatus.iPictInfoIndex].iPOC = IMinInt32;
+-      PPicture pPic = pPicBuff->ppPic[m_sPictInfoList[m_sReoderingStatus.iPictInfoIndex].iPicBuffIdx];
+-      --pPic->iRefCount;
++      { int32_t k = m_sPictInfoList[m_sReoderingStatus.iPictInfoIndex].iPicBuffIdx; if (k >= 0 && k < pPicBuff->iCapacity) --pPicBuff->ppPic[k]->iRefCount; }
+       m_sPictInfoList[m_sReoderingStatus.iPictInfoIndex].bLastGOP = false;
+       m_sReoderingStatus.iMinPOC = IMinInt32;
+       --m_sReoderingStatus.iNumOfPicts;
+@@ -1222,8 +1222,8 @@ void CWelsDecoder::ReleaseBufferedReadyPicture (PWelsDecoderContext pCtx, unsign
+ DECODING_STATE CWelsDecoder::ReorderPicturesInDisplay (PWelsDecoderContext pDecContext, unsigned char** ppDst,
+     SBufferInfo* pDstInfo) {
+   DECODING_STATE iRet = dsErrorFree;
+-  if ((pDstInfo->iBufferStatus == 1) && (pDecContext->pPps->bEntropyCodingModeFlag)) {
+-    m_bIsBaseline = pDecContext->pSps->uiProfileIdc == 66 || pDecContext->pSps->uiProfileIdc == 83;
++  if (pDstInfo->iBufferStatus == 1) {
++    m_bIsBaseline = pDecContext->pSps->uiProfileIdc == 66 || pDecContext->pSps->uiProfileIdc == 83 || (pDecContext->pSps->sVui.bBitstreamRestrictionFlag && pDecContext->pSps->sVui.uiMaxNumReorderFrames == 0);
+     if (!m_bIsBaseline) {
+       BufferingReadyPicture (pDecContext, ppDst, pDstInfo);
+       ReleaseBufferedReadyPicture (pDecContext, ppDst, pDstInfo);

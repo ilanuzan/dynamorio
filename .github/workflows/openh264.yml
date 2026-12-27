@@ -1,0 +1,82 @@
+name: fuzz-openh264
+on:
+  workflow_dispatch:
+  push:
+    paths: ['openh264/**', '.github/workflows/openh264.yml']
+  schedule:
+    - cron: '37 */6 * * *'
+concurrency:
+  group: openh264
+  cancel-in-progress: false
+permissions:
+  contents: write
+  actions: write
+jobs:
+  fuzz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    env:
+      AFL_SKIP_CPUFREQ: 1
+      AFL_NO_AFFINITY: 1
+      AFL_I_DONT_CARE_ABOUT_MISSING_CRASHES: 1
+      AFL_AUTORESUME: 1
+      AFL_IMPORT_FIRST: 1
+      AFL_FINAL_SYNC: 1
+      AFL_CMPLOG_ONLY_NEW: 1
+      AFL_FAST_CAL: 1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Corpus precedent (cache)
+        uses: actions/cache@v4
+        with:
+          path: work/afl_out
+          key: openh264-corpus-${{ github.run_id }}
+          restore-keys: openh264-corpus-
+      - name: Outils
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang llvm lld git nasm build-essential
+          git clone -q --depth 1 --branch stable https://github.com/AFLplusplus/AFLplusplus.git work/afl && cd work/afl && make -j4 source-only >/dev/null 2>&1 && sudo make install >/dev/null 2>&1 && afl-fuzz -h 2>&1 | head -1
+      - name: Sources OpenH264 (base 28305565 + reports + calque WhatsApp)
+        run: |
+          git clone -q https://github.com/cisco/openh264.git work/src && cd work/src && git checkout -q 28305565
+          cp -r ../../openh264/api_wels codec/api/wels
+          git apply ../../openh264/whatsapp_28305565.patch && git diff --stat | tail -1
+      - name: "Compilation AFL++ (valeur, CMPLOG, LAF, NGRAM, SAND-ASan, mutateur grammatical)"
+        run: |
+          cd work; A=afl-clang-fast++
+          I="-Isrc/codec/api/wels -Isrc/codec/common/inc -Isrc/codec/decoder/core/inc -Isrc/codec/decoder/plus/inc"
+          S="$(ls src/codec/common/src/*.cpp src/codec/decoder/core/src/*.cpp src/codec/decoder/plus/src/*.cpp)"
+          b(){ O=$1; shift; mkdir -p obj/$O; echo "$S" | xargs -P4 -I{} sh -c "$A -w -g -O2 $I -c {} -o obj/$O/\$(basename {} .cpp).o" && $A -w -g -O2 $I -fsanitize=fuzzer ../openh264/harness.cpp obj/$O/*.o -lpthread -o $O && echo "$O ok"; }
+          export AFL_QUIET=1
+          AFL_LLVM_VALUE_PROFILE=1 b a_main; AFL_LLVM_CMPLOG=1 b a_cmplog; AFL_LLVM_LAF_ALL=1 b a_laf; AFL_LLVM_INSTRUMENT=CLASSIC,NGRAM-4 b a_ngram
+          AFL_USE_ASAN=1 AFL_LLVM_ONLY_FSRV=1 b a_asan
+          clang++ -w -O2 -shared -fPIC $I ../openh264/harness.cpp ../openh264/mutateur_afl.cpp -o mut264.so && echo mut ok
+          clang++ -w -g -O1 -fsanitize=address,fuzzer $I ../openh264/harness.cpp $(echo "$S") -lpthread -o f_asan && echo f_asan ok
+      - name: Fuzzing (3 instances, ~5h30)
+        run: |
+          cd work; IN=../openh264/seeds; [ -d afl_out/m/queue ] && IN=-
+          export AFL_CUSTOM_MUTATOR_LIBRARY=$PWD/mut264.so
+          timeout 19800 afl-fuzz -i $IN -o afl_out -M m -c ./a_cmplog -l 2AT -w ./a_asan -x ../openh264/h264.dict -p explore -t 2000+ -m none -- ./a_main >/dev/null 2>&1 &
+          sleep 3
+          timeout 19800 afl-fuzz -i $IN -o afl_out -S s1 -x ../openh264/h264.dict -p rare -t 2000+ -m none -- ./a_laf >/dev/null 2>&1 &
+          timeout 19800 afl-fuzz -i $IN -o afl_out -S s2 -x ../openh264/h264.dict -p coe -L 0 -t 2000+ -m none -- ./a_ngram >/dev/null 2>&1 &
+          while pgrep -x afl-fuzz >/dev/null; do sleep 600; grep -hE "execs_done|corpus_count|saved_crashes|bitmap_cvg" afl_out/m/fuzzer_stats | tr '\n' ' '; echo; done
+      - name: Triage des plantages (ASan)
+        if: always()
+        run: |
+          cd work; mkdir -p rapport
+          for f in afl_out/*/crashes/id:* afl_out/*/hangs/id:*; do [ -f "$f" ] || continue; n=$(basename "$f"); timeout 60 ./f_asan -timeout=30 "$f" > "rapport/$n.txt" 2>&1 || true; cp "$f" rapport/; done
+          for i in m s1 s2; do cp afl_out/$i/fuzzer_stats rapport/stats_$i.txt 2>/dev/null || true; done
+      - name: Artefacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: openh264-rapport-${{ github.run_number }}
+          path: work/rapport
+          if-no-files-found: ignore
+      - name: Relance automatique (prochain run, meme branche)
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run "${{ github.workflow }}" --ref "${{ github.ref_name }}" || true

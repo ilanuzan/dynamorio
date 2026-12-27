@@ -1,0 +1,25 @@
+diff --git a/tests/libfuzzer/dav1d_fuzzer.c b/tests/libfuzzer/dav1d_fuzzer.c
+index 502ee22..75ef850 100644
+--- a/tests/libfuzzer/dav1d_fuzzer.c
++++ b/tests/libfuzzer/dav1d_fuzzer.c
+@@ -53,7 +53,7 @@ static unsigned r32le(const uint8_t *const p) {
+     return ((uint32_t)p[3] << 24U) | (p[2] << 16U) | (p[1] << 8U) | p[0];
+ }
+ 
+-#define DAV1D_FUZZ_MAX_SIZE 4096 * 4096
++#define DAV1D_FUZZ_MAX_SIZE 1843200 /* WhatsApp iOS 26.49 */
+ 
+ // search for "--cpumask xxx" in argv and remove both parameters
+ int LLVMFuzzerInitialize(int *argc, char ***argv) {
+@@ -122,7 +122,10 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
+     settings.n_threads = n_threads;
+     dav1d_setup_alloc_fail(seed, probability);
+ #else
+-    settings.max_frame_delay = settings.n_threads = 1;
++    /* config WhatsApp iOS 26.49 (init 0x10104B7D4) : max_frame_delay=1, n_threads 1..2, grain off */
++    settings.max_frame_delay = 1;
++    settings.n_threads = (size & 1) ? 2 : 1;
++    settings.apply_grain = 0;
+ #endif
+ #if defined(DAV1D_FUZZ_MAX_SIZE)
+     settings.frame_size_limit = DAV1D_FUZZ_MAX_SIZE;

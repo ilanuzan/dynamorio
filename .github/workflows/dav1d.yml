@@ -1,0 +1,83 @@
+name: fuzz-dav1d
+on:
+  workflow_dispatch:
+  push:
+    paths: ['dav1d/**', '.github/workflows/dav1d.yml']
+  schedule:
+    - cron: '7 */6 * * *'
+concurrency:
+  group: dav1d
+  cancel-in-progress: false
+permissions:
+  contents: write
+  actions: write
+jobs:
+  fuzz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    env:
+      AFL_SKIP_CPUFREQ: 1
+      AFL_NO_AFFINITY: 1
+      AFL_I_DONT_CARE_ABOUT_MISSING_CRASHES: 1
+      AFL_AUTORESUME: 1
+      AFL_IMPORT_FIRST: 1
+      AFL_FINAL_SYNC: 1
+      AFL_CMPLOG_ONLY_NEW: 1
+      AFL_FAST_CAL: 1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Corpus precedent (cache)
+        uses: actions/cache@v4
+        with:
+          path: work/afl_out
+          key: dav1d-corpus-${{ github.run_id }}
+          restore-keys: dav1d-corpus-
+      - name: Outils
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang llvm lld meson ninja-build nasm git python3 build-essential
+          git clone -q --depth 1 --branch stable https://github.com/AFLplusplus/AFLplusplus.git work/afl && cd work/afl && make -j4 source-only >/dev/null 2>&1 && sudo make install >/dev/null 2>&1 && afl-fuzz -h 2>&1 | head -1
+      - name: Sources dav1d 1.5.1 + harnais WhatsApp
+        run: |
+          git clone -q --depth 1 --branch 1.5.1 https://github.com/videolan/dav1d.git work/dav1d
+          cd work/dav1d && git apply ../../dav1d/harnais_whatsapp.patch && grep -n WhatsApp tests/libfuzzer/dav1d_fuzzer.c
+      - name: "Compilation (LAF, CMPLOG, SAND-ASan, NGRAM, ASan libFuzzer)"
+        run: |
+          cd work/dav1d
+          A=$(dirname $(which afl-clang-fast)); D=$(ls /usr/local/lib/afl/libAFLDriver.a /usr/lib/afl/libAFLDriver.a ../afl/libAFLDriver.a 2>/dev/null | head -1); echo driver=$D
+          b(){ env $3 CC=afl-clang-fast CXX=afl-clang-fast++ CFLAGS="-O2 -g $2" CXXFLAGS="-O2 -g $2" LDFLAGS="$2" meson setup $1 -Denable_asm=false -Dfuzzing_engine=oss-fuzz -Dfuzzer_ldflags=$D -Denable_tools=false -Denable_tests=true -Ddefault_library=static >/dev/null && env $3 ninja -C $1 tests/libfuzzer/dav1d_fuzzer >/dev/null && echo "OK $1"; }
+          b b_main "" "AFL_LLVM_LAF_ALL=1"
+          b b_cmplog "" "AFL_LLVM_CMPLOG=1"
+          b b_asan "-fsanitize=address" "AFL_LLVM_ONLY_FSRV=1"
+          b b_ngram "" "AFL_LLVM_NGRAM_SIZE=4"
+          CC=clang CFLAGS="-fsanitize=address,fuzzer-no-link -O1 -g" LDFLAGS="-fsanitize=address,fuzzer-no-link" meson setup b_lf -Denable_asm=false -Dfuzzing_engine=libfuzzer -Dfuzzer_ldflags=-fsanitize=fuzzer -Denable_tools=false -Denable_tests=true -Ddefault_library=static >/dev/null && ninja -C b_lf tests/libfuzzer/dav1d_fuzzer >/dev/null && echo OK b_lf
+      - name: Fuzzing (3 instances, ~5h30)
+        run: |
+          cd work
+          mkdir -p seeds && cp ../dav1d/seeds/*.ivf seeds/ && cp ../dav1d/seeds2/id:* seeds/ 2>/dev/null || true
+          IN=seeds; [ -d afl_out/m/queue ] && IN=-
+          B=tests/libfuzzer/dav1d_fuzzer
+          timeout 19800 afl-fuzz -i $IN -o afl_out -M m -c dav1d/b_cmplog/$B -l 2AT -w dav1d/b_asan/$B -x ../dav1d/av1.dict -p explore -t 2000+ -m none -- dav1d/b_main/$B >/dev/null 2>&1 &
+          sleep 3
+          timeout 19800 afl-fuzz -i $IN -o afl_out -S s1 -x ../dav1d/av1.dict -p rare -t 2000+ -m none -- dav1d/b_ngram/$B >/dev/null 2>&1 &
+          timeout 19800 afl-fuzz -i $IN -o afl_out -S s2 -x ../dav1d/av1.dict -p coe -L 0 -t 2000+ -m none -- dav1d/b_main/$B >/dev/null 2>&1 &
+          while pgrep -x afl-fuzz >/dev/null; do sleep 600; grep -hE "execs_done|corpus_count|saved_crashes|bitmap_cvg" afl_out/m/fuzzer_stats | tr '\n' ' '; echo; done
+      - name: Triage des plantages (ASan)
+        if: always()
+        run: |
+          cd work; mkdir -p rapport
+          for f in afl_out/*/crashes/id:* afl_out/*/hangs/id:*; do [ -f "$f" ] || continue; n=$(basename "$f"); timeout 60 dav1d/b_lf/tests/libfuzzer/dav1d_fuzzer -timeout=30 "$f" > "rapport/$n.txt" 2>&1 || true; cp "$f" rapport/; done
+          for i in m s1 s2; do cp afl_out/$i/fuzzer_stats rapport/stats_$i.txt 2>/dev/null || true; done
+          ls rapport | wc -l
+      - name: Artefacts (plantages + statistiques)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dav1d-rapport-${{ github.run_number }}
+          path: work/rapport
+          if-no-files-found: ignore
+      - name: Relance automatique (prochain run, meme branche)
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run "${{ github.workflow }}" --ref "${{ github.ref_name }}" || true
