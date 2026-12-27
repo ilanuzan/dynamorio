@@ -1,0 +1,54 @@
+name: extraire-consommateurs-texture-ios
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/extraire-textures.yml']
+permissions:
+  contents: read
+jobs:
+  extraire:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['27.3.1']
+    steps:
+      - name: Outil ipsw (Linux)
+        run: |
+          V=$(curl -s https://api.github.com/repos/blacktop/ipsw/releases/latest | grep -o '"tag_name": "v[^"]*"' | cut -d'"' -f4)
+          curl -sL "https://github.com/blacktop/ipsw/releases/download/$V/ipsw_${V#v}_linux_x86_64.tar.gz" | tar xz ipsw
+          ./ipsw version
+      - name: apfs-fuse (montage du DMG par ipsw)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq fuse3 libfuse3-dev bzip2 libbz2-dev cmake clang libattr1-dev zlib1g-dev >/dev/null
+          git clone -q --recursive https://github.com/sgan81/apfs-fuse.git && cd apfs-fuse && mkdir build && cd build
+          cmake -DCMAKE_BUILD_TYPE=Release .. >/dev/null && make -j4 2>&1 | tail -2
+          sudo cp apfs-fuse apfsutil /usr/local/bin/ && sudo modprobe fuse || true
+      - name: Téléchargement partiel du cache dyld (iPhone17,1, iOS ${{ matrix.version }})
+        run: |
+          mkdir -p dl && cd dl
+          ../ipsw download ipsw --device iPhone17,1 --version ${{ matrix.version }} --dyld --dyld-arch arm64e --confirm 2>&1 | tail -5
+          du -sh .
+      - name: Extraction des consommateurs de CGImageTextureData
+        run: |
+          C=$(find dl -name 'dyld_shared_cache_arm64e' -type f | head -1); echo "cache: $C"; [ -n "$C" ] || { echo "cache absent"; exit 1; }
+          mkdir -p sortie
+          # qui importe le symbole ? (sous-commandes ipsw : on tente plusieurs formes, le journal dira laquelle existe)
+          ./ipsw dyld imports --help 2>&1 | head -20 || true
+          ./ipsw dyld imports "$C" CoreGraphics 2>&1 | head -400 > sortie/importateurs_CoreGraphics.txt || true
+          ./ipsw dyld symaddr "$C" _CGImageTextureDataGetDataWithBlock 2>&1 | head -40 > sortie/symaddr_GetDataWithBlock.txt || true
+          for L in QuartzCore UIKitCore MetalKit Metal CoreImage SceneKit RealityKit RealityFoundation RealityCoreTextureImport CoreRealityIO QuickLookThumbnailing QuickLookUICore AssetViewer ShellSceneKit USDKit libRealityKit.dylib MessagesBlastDoorSupport BlastDoor Photos PhotosUICore CoreUI; do
+            ./ipsw dyld extract "$C" "$L" --output sortie 2>&1 | tail -1 || true
+          done
+          find sortie -type f -exec ls -la {} \; | awk '{print $5, $9}'
+          # noter qui, parmi les extraits, importe les symboles texture
+          for f in $(find sortie -type f -size +100k); do
+            if strings -n 20 "$f" | grep -q "CGImageTextureDataGetDataWithBlock\|CGImageProviderCopyImageTextureData\|CGImageTextureDataGetOffsetWithBlock"; then echo "IMPORTE: $f"; fi
+          done | tee sortie/qui_importe_texture.txt
+          du -sh sortie
+      - uses: actions/upload-artifact@v4
+        with:
+          name: textures-ios-${{ matrix.version }}-${{ github.run_number }}
+          path: sortie
+          compression-level: 6
