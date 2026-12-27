@@ -1,0 +1,70 @@
+name: fuzz-imageio-macos
+on:
+  workflow_dispatch:
+  push:
+    paths: ['imageio/**', '.github/workflows/imageio.yml']
+concurrency:
+  group: imageio
+  cancel-in-progress: false
+permissions:
+  contents: write
+  actions: write
+jobs:
+  fuzz:
+    runs-on: macos-15
+    timeout-minutes: 355
+    env:
+      AFL_SKIP_CPUFREQ: 1
+      AFL_NO_AFFINITY: 1
+      AFL_I_DONT_CARE_ABOUT_MISSING_CRASHES: 1
+      AFL_AUTORESUME: 1
+      AFL_FAST_CAL: 1
+      AFL_NO_UI: 1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Corpus précédent (cache)
+        uses: actions/cache@v4
+        with:
+          path: imageio/afl_out
+          key: imageio-corpus-${{ github.run_id }}
+          restore-keys: imageio-corpus-
+      - name: Système, harnais et formats ImageIO
+        run: |
+          sw_vers; uname -m
+          cd imageio
+          clang -fobjc-arc -O1 -g -framework Foundation -framework ImageIO -framework CoreGraphics -framework UniformTypeIdentifiers harnais.m -o harnais
+          clang -fobjc-arc -O1 -g -framework Foundation -framework ImageIO -framework CoreGraphics -framework UniformTypeIdentifiers graines.m -o graines
+          LISTE_FORMATS=1 ./harnais x | tee formats_lecture.txt | wc -l
+          ./graines seeds && ls seeds | head -80
+      - name: AFL++ (mode FRIDA pour instrumenter les frameworks système)
+        run: |
+          git clone -q --depth 1 --branch stable https://github.com/AFLplusplus/AFLplusplus.git afl
+          cd afl && make -j3 afl-fuzz afl-showmap afl-tmin 2>&1 | tail -2
+          make -C frida_mode -j3 2>&1 | tail -3
+          ls -la afl-fuzz frida_mode/afl-frida-trace.so
+      - name: "Fuzzing (~4h50, 2 instances, Guard Malloc + normale)"
+        id: fuzz
+        run: |
+          cd imageio; IN=seeds; [ -d afl_out/m/queue ] && IN=-
+          export AFL_FRIDA_PERSISTENT_ADDR=$(nm harnais | grep ' T _run_case' | awk '{print "0x"$1}')
+          export AFL_FRIDA_PERSISTENT_CNT=1000 AFL_FRIDA_INST_RANGES=ImageIO,AppleJPEG,CoreGraphics,libpng,libtiff,libgif,libwebp,libjpeg,RawCamera,CoreFoundation
+          ( AFL_PRELOAD=/usr/lib/libgmalloc.dylib timeout 17400 ../afl/afl-fuzz -O -i $IN -o afl_out -M m -t 5000+ -m none -- ./harnais @@ > journal_m.txt 2>&1 ) &
+          sleep 5
+          ( timeout 17400 ../afl/afl-fuzz -O -i $IN -o afl_out -S s1 -p rare -t 5000+ -m none -- ./harnais @@ > journal_s1.txt 2>&1 ) &
+          while pgrep -x afl-fuzz >/dev/null; do sleep 600; grep -hE "execs_done|corpus_count|saved_crashes|execs_per_sec" afl_out/m/fuzzer_stats 2>/dev/null | tr '\n' ' '; echo; done
+          tail -5 journal_m.txt journal_s1.txt
+      - name: Triage
+        if: always()
+        run: cd imageio && bash triage.sh && cp formats_lecture.txt rapport/ && cp journal_*.txt rapport/ 2>/dev/null || true
+      - name: Artefacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: imageio-rapport-${{ github.run_number }}
+          path: imageio/rapport
+          if-no-files-found: ignore
+      - name: Relance automatique
+        if: always() && steps.fuzz.outcome != 'skipped'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run "${{ github.workflow }}" --ref "${{ github.ref_name }}" || true
