@@ -52,6 +52,7 @@ jobs:
           b b_ngram "" "AFL_LLVM_NGRAM_SIZE=4"
           CC=clang CFLAGS="-fsanitize=address,fuzzer-no-link -O1 -g" LDFLAGS="-fsanitize=address,fuzzer-no-link" meson setup b_lf -Denable_asm=false -Dfuzzing_engine=libfuzzer -Dfuzzer_ldflags=-fsanitize=fuzzer -Denable_tools=false -Denable_tests=true -Ddefault_library=static && ninja -C b_lf tests/libfuzzer/dav1d_fuzzer && echo OK b_lf
       - name: Fuzzing (3 instances, ~5h30)
+        id: fuzz
         run: |
           cd work
           mkdir -p seeds && cp ../dav1d/seeds/*.ivf seeds/ && cp ../dav1d/seeds2/id:* seeds/ 2>/dev/null || true
@@ -77,7 +78,7 @@ jobs:
           path: work/rapport
           if-no-files-found: ignore
       - name: Relance automatique (prochain run, meme branche)
-        if: always()
+        if: always() && steps.fuzz.outcome != 'skipped'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run "${{ github.workflow }}" --ref "${{ github.ref_name }}" || true

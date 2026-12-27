@@ -53,6 +53,7 @@ jobs:
           clang++ -w -O2 -shared -fPIC $I ../openh264/harness.cpp ../openh264/mutateur_afl.cpp -o mut264.so && echo mut ok
           clang++ -w -g -O1 -fsanitize=address,fuzzer $I ../openh264/harness.cpp $(echo "$S") -lpthread -o f_asan && echo f_asan ok
       - name: Fuzzing (3 instances, ~5h30)
+        id: fuzz
         run: |
           cd work; IN=../openh264/seeds; [ -d afl_out/m/queue ] && IN=-
           export AFL_CUSTOM_MUTATOR_LIBRARY=$PWD/mut264.so
@@ -75,7 +76,7 @@ jobs:
           path: work/rapport
           if-no-files-found: ignore
       - name: Relance automatique (prochain run, meme branche)
-        if: always()
+        if: always() && steps.fuzz.outcome != 'skipped'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run "${{ github.workflow }}" --ref "${{ github.ref_name }}" || true
