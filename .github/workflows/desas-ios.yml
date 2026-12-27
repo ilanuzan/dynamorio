@@ -31,7 +31,9 @@ jobs:
           echo "== resolution des cibles d'appel (a2s)"
           grep -oE "(bl|b)\s+0x[0-9a-f]+" sortie/desas.txt | grep -oE "0x[0-9a-f]+" | sort -u | while read t; do printf "%s " "$t"; ./ipsw dyld a2s "$C" "$t" 2>/dev/null | tail -1; done | tee sortie/cibles.txt
           echo "== resolution des stubs via leur case GOT"
-          grep -oE "(bl|b)\s+0x18[8-9a-f][0-9a-f]+" sortie/desas.txt | grep -oE "0x[0-9a-f]+" | sort -u | while read t; do
+          set +e
+          grep -oE "(bl|b)[[:space:]]+0x18[8-9a-f][0-9a-f]+" sortie/desas.txt | grep -oE "0x[0-9a-f]+" | sort -u > /tmp/stubs_cibles.txt; echo "stubs a resoudre: $(wc -l < /tmp/stubs_cibles.txt)"
+          while read t; do
             dis=$(./ipsw dyld disass "$C" --vaddr "$t" --count 3 --quiet 2>/dev/null)
             page=$(echo "$dis" | grep -oE "adrp\s+x1[67],\s*(0x[0-9a-f]+|#?[0-9]+)" | head -1 | grep -oE "0x[0-9a-f]+|[0-9]+$")
             off=$(echo "$dis" | grep -oE "ldr\s+x1[67],\s*\[x1[67],\s*#?0x[0-9a-f]+\]" | head -1 | grep -oE "0x[0-9a-f]+")
@@ -40,7 +42,7 @@ jobs:
             val=$(./ipsw dyld dump "$C" "$slot" --size 8 --output /dev/stdout 2>/dev/null | xxd -p | head -c 16)
             tgt=$(python3 -c "v=int('${val:-0}'[::-1] if False else ''.join(reversed(['${val:-0}'[i:i+2] for i in range(0,16,2)])),16) if '${val:-0}'!='0' else 0; print(hex(v & 0x0000ffffffffffff))")
             echo "$t slot=$slot val=$val cible=$tgt $(./ipsw dyld a2s "$C" "$tgt" 2>/dev/null | tail -1)"
-          done | tee sortie/stubs_resolus.txt
+          done < /tmp/stubs_cibles.txt | tee sortie/stubs_resolus.txt
           echo "== ilots de stubs (region 0x1881xxxxx)"
           ./ipsw dyld stubs "$C" 2>/dev/null | head -20000 > sortie/stubs.txt; wc -l sortie/stubs.txt
       - uses: actions/upload-artifact@v4
