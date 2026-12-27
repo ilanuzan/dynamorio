@@ -44,13 +44,13 @@ jobs:
       - name: "Compilation (LAF, CMPLOG, SAND-ASan, NGRAM, ASan libFuzzer)"
         run: |
           cd work/dav1d
-          A=$(dirname $(which afl-clang-fast)); D=$(ls /usr/local/lib/afl/libAFLDriver.a /usr/lib/afl/libAFLDriver.a ../afl/libAFLDriver.a 2>/dev/null | head -1); echo driver=$D
-          b(){ env $3 CC=afl-clang-fast CXX=afl-clang-fast++ CFLAGS="-O2 -g $2" CXXFLAGS="-O2 -g $2" LDFLAGS="$2" meson setup $1 -Denable_asm=false -Dfuzzing_engine=oss-fuzz -Dfuzzer_ldflags=$D -Denable_tools=false -Denable_tests=true -Ddefault_library=static >/dev/null && env $3 ninja -C $1 tests/libfuzzer/dav1d_fuzzer >/dev/null && echo "OK $1"; }
+          A=$(dirname $(which afl-clang-fast)); D=$(realpath $(ls /usr/local/lib/afl/libAFLDriver.a /usr/lib/afl/libAFLDriver.a ../afl/libAFLDriver.a 2>/dev/null | head -1)); echo driver=$D; set -x
+          b(){ env $3 CC=afl-clang-fast CXX=afl-clang-fast++ CFLAGS="-O2 -g $2" CXXFLAGS="-O2 -g $2" LDFLAGS="$2" meson setup $1 -Denable_asm=false -Dfuzzing_engine=oss-fuzz -Dfuzzer_ldflags=$D -Denable_tools=false -Denable_tests=true -Ddefault_library=static || { tail -40 $1/meson-logs/meson-log.txt; exit 1; }; env $3 ninja -C $1 tests/libfuzzer/dav1d_fuzzer || exit 1; echo "OK $1"; }
           b b_main "" "AFL_LLVM_LAF_ALL=1"
           b b_cmplog "" "AFL_LLVM_CMPLOG=1"
           b b_asan "-fsanitize=address" "AFL_LLVM_ONLY_FSRV=1"
           b b_ngram "" "AFL_LLVM_NGRAM_SIZE=4"
-          CC=clang CFLAGS="-fsanitize=address,fuzzer-no-link -O1 -g" LDFLAGS="-fsanitize=address,fuzzer-no-link" meson setup b_lf -Denable_asm=false -Dfuzzing_engine=libfuzzer -Dfuzzer_ldflags=-fsanitize=fuzzer -Denable_tools=false -Denable_tests=true -Ddefault_library=static >/dev/null && ninja -C b_lf tests/libfuzzer/dav1d_fuzzer >/dev/null && echo OK b_lf
+          CC=clang CFLAGS="-fsanitize=address,fuzzer-no-link -O1 -g" LDFLAGS="-fsanitize=address,fuzzer-no-link" meson setup b_lf -Denable_asm=false -Dfuzzing_engine=libfuzzer -Dfuzzer_ldflags=-fsanitize=fuzzer -Denable_tools=false -Denable_tests=true -Ddefault_library=static && ninja -C b_lf tests/libfuzzer/dav1d_fuzzer && echo OK b_lf
       - name: Fuzzing (3 instances, ~5h30)
         run: |
           cd work

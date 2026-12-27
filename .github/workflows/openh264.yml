@@ -44,12 +44,11 @@ jobs:
           git apply ../../openh264/whatsapp_28305565.patch && git diff --stat | tail -1
       - name: "Compilation AFL++ (valeur, CMPLOG, LAF, NGRAM, SAND-ASan, mutateur grammatical)"
         run: |
-          cd work; A=afl-clang-fast++
+          cd work; set -x; A=afl-clang-fast++
           I="-Isrc/codec/api/wels -Isrc/codec/common/inc -Isrc/codec/decoder/core/inc -Isrc/codec/decoder/plus/inc"
           S="$(ls src/codec/common/src/*.cpp src/codec/decoder/core/src/*.cpp src/codec/decoder/plus/src/*.cpp)"
           b(){ O=$1; shift; mkdir -p obj/$O; echo "$S" | xargs -P4 -I{} sh -c "$A -w -g -O2 $I -c {} -o obj/$O/\$(basename {} .cpp).o" && $A -w -g -O2 $I -fsanitize=fuzzer ../openh264/harness.cpp obj/$O/*.o -lpthread -o $O && echo "$O ok"; }
-          export AFL_QUIET=1
-          AFL_LLVM_VALUE_PROFILE=1 b a_main; AFL_LLVM_CMPLOG=1 b a_cmplog; AFL_LLVM_LAF_ALL=1 b a_laf; AFL_LLVM_INSTRUMENT=CLASSIC,NGRAM-4 b a_ngram
+                    AFL_LLVM_VALUE_PROFILE=1 b a_main; AFL_LLVM_CMPLOG=1 b a_cmplog; AFL_LLVM_LAF_ALL=1 b a_laf; AFL_LLVM_INSTRUMENT=CLASSIC,NGRAM-4 b a_ngram
           AFL_USE_ASAN=1 AFL_LLVM_ONLY_FSRV=1 b a_asan
           clang++ -w -O2 -shared -fPIC $I ../openh264/harness.cpp ../openh264/mutateur_afl.cpp -o mut264.so && echo mut ok
           clang++ -w -g -O1 -fsanitize=address,fuzzer $I ../openh264/harness.cpp $(echo "$S") -lpthread -o f_asan && echo f_asan ok
