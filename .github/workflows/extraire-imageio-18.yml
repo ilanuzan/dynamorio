@@ -1,0 +1,59 @@
+name: extraire-imageio-18-et-ate-27
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/extraire-imageio-18.yml']
+permissions:
+  contents: read
+jobs:
+  extraire:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: '18.7.8'
+            images: 'ImageIO AppleTextureEncoder'
+          - version: '27.3.1'
+            images: 'AppleTextureEncoder'
+    steps:
+      - name: Outil ipsw
+        run: |
+          V=$(curl -s https://api.github.com/repos/blacktop/ipsw/releases/latest | grep -o '"tag_name": "v[^"]*"' | cut -d'"' -f4)
+          curl -sL "https://github.com/blacktop/ipsw/releases/download/$V/ipsw_${V#v}_linux_x86_64.tar.gz" | tar xz ipsw
+          ./ipsw version
+      - name: apfs-fuse
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq fuse3 libfuse3-dev bzip2 libbz2-dev cmake clang libattr1-dev zlib1g-dev >/dev/null
+          git clone -q --recursive https://github.com/sgan81/apfs-fuse.git && cd apfs-fuse && mkdir build && cd build
+          cmake -DCMAKE_BUILD_TYPE=Release .. >/dev/null && make -j4 2>&1 | tail -1
+          sudo cp apfs-fuse apfsutil /usr/local/bin/ && sudo modprobe fuse || true
+      - name: Telechargement partiel du cache dyld (iPhone17,1 iOS ${{ matrix.version }})
+        run: |
+          mkdir -p dl && cd dl
+          ../ipsw download ipsw --device iPhone17,1 --version ${{ matrix.version }} --dyld --dyld-arch arm64e --confirm 2>&1 | tail -3
+          find . -name 'dyld_shared_cache_arm64e*' | head
+      - name: "Extraction et desassemblage des images demandees"
+        run: |
+          C=$(find dl -name 'dyld_shared_cache_arm64e' -type f | head -1); echo "cache: $C"; [ -n "$C" ] || { echo "cache absent"; exit 1; }
+          mkdir -p sortie
+          for I in ${{ matrix.images }}; do
+            echo "== $I"
+            ./ipsw dyld extract "$C" "$I" --output sortie 2>&1 | tail -1 || true
+            ./ipsw dyld disass "$C" --image "$I" --demangle 2>/dev/null | gzip -6 > "sortie/${I}_${{ matrix.version }}.asm.gz" || true
+            ./ipsw dyld objc class "$C" --image "$I" 2>/dev/null | head -400 > "sortie/${I}_${{ matrix.version }}.classes.txt" || true
+            ls -la sortie | grep "$I"
+          done
+          # ImageIO 18.7.8 : symboles cles du lecteur ATX
+          f=$(find sortie -maxdepth 1 -type f -name ImageIO | head -1)
+          if [ -n "$f" ]; then ./ipsw macho info "$f" --symbols 2>/dev/null | grep -i 'ATXReadPlugin\|ASTCTextureImp\|ASTCTwiddler\|IterateChunks' > sortie/ImageIO_${{ matrix.version }}_symboles_atx.txt || true; wc -l sortie/ImageIO_${{ matrix.version }}_symboles_atx.txt; fi
+          # AppleTextureEncoder : strings utiles
+          g=$(find sortie -maxdepth 1 -type f -name AppleTextureEncoder | head -1)
+          if [ -n "$g" ]; then strings -n 6 "$g" | grep -i 'error\|invalid\|reserved\|void.extent\|decompress' | sort -u | head -200 > sortie/ATE_${{ matrix.version }}_strings.txt || true; fi
+          du -sh sortie
+      - uses: actions/upload-artifact@v4
+        with:
+          name: imageio-ate-${{ matrix.version }}-${{ github.run_number }}
+          path: sortie
+          compression-level: 6
