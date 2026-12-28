@@ -1,0 +1,42 @@
+name: extraire-asrkit-ios
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/extraire-asrkit.yml']
+permissions:
+  contents: read
+jobs:
+  extraire:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Outil ipsw
+        run: |
+          V=$(curl -s https://api.github.com/repos/blacktop/ipsw/releases/latest | grep -o '"tag_name": "v[^"]*"' | cut -d'"' -f4)
+          curl -sL "https://github.com/blacktop/ipsw/releases/download/$V/ipsw_${V#v}_linux_x86_64.tar.gz" | tar xz ipsw; ./ipsw version
+      - name: Cache dyld iPhone17,1 iOS 27.3.1 (partiel)
+        run: |
+          mkdir -p dl && cd dl && ../ipsw download ipsw --device iPhone17,1 --version 27.3.1 --dyld --dyld-arch arm64e --confirm 2>&1 | tail -5
+      - name: ASRKit + qui référence la politique
+        run: |
+          C=$(find dl -name 'dyld_shared_cache_arm64e' -type f | head -1); echo "cache: $C"; [ -n "$C" ] || exit 1
+          mkdir -p sortie
+          for L in ASRKit ImageIO AppleJPEG; do ./ipsw dyld extract "$C" "$L" --output sortie 2>&1 | tail -1 || true; done
+          ./ipsw dyld info "$C" --dylibs 2>/dev/null | grep -iE "ASRKit" | tee sortie/version_asrkit.txt
+          echo "== images qui citent les ids de parseur / asr_check"; for S in "com.apple.imageio.atx" "asr_check_parser" "ASRPolicy" "asr_policy" "com.apple.asr" "AttackSurface"; do echo "--- $S"; ./ipsw dyld str "$C" "$S" 2>/dev/null | head -40; done | tee sortie/references_asr.txt
+          echo "== importateurs d'ASRKit"; ./ipsw dyld imports "$C" ASRKit 2>/dev/null | tee sortie/importateurs_ASRKit.txt | head -60
+          A=$(find sortie -name ASRKit -type f | head -1); [ -n "$A" ] && { strings -n 6 "$A" | sort -u > sortie/asrkit_chaines.txt; ./ipsw macho info --symbols "$A" 2>/dev/null > sortie/asrkit_symboles.txt; wc -l sortie/asrkit_*.txt; grep -iE "plist|/System/Library|/usr/|policy|Policy|allow|deny|parser" sortie/asrkit_chaines.txt | head -120; }
+          for IMP in $(sed 's#.*/##' sortie/importateurs_ASRKit.txt | sort -u | head -60); do ./ipsw dyld extract "$C" "$IMP" --output sortie/importateurs 2>&1 | tail -1 || true; done
+          du -sh sortie
+      - name: Fichiers de politique dans le système de fichiers (tentative, extraction distante)
+        continue-on-error: true
+        run: |
+          URL=$(./ipsw download ipsw --device iPhone17,1 --version 27.3.1 --urls 2>/dev/null | head -1); echo "$URL"
+          mkdir -p sortie/fs
+          ./ipsw extract --remote "$URL" --files --pattern '(?i)asr(kit|policy)' --output sortie/fs 2>&1 | tail -20 || true
+          find sortie/fs -type f | head -50
+      - uses: actions/upload-artifact@v4
+        with:
+          name: asrkit-ios-27.3.1-${{ github.run_number }}
+          path: sortie
+          compression-level: 6
