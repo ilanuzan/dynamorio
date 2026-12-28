@@ -12,47 +12,48 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: ['27.3.1']
+        include:
+          - version: '18.7.8'
+            images: 'ImageIO AppleTextureEncoder'
+          - version: '27.3.1'
+            images: 'AppleTextureEncoder'
     steps:
-      - name: Outil ipsw (Linux)
+      - name: Outil ipsw
         run: |
           V=$(curl -s https://api.github.com/repos/blacktop/ipsw/releases/latest | grep -o '"tag_name": "v[^"]*"' | cut -d'"' -f4)
           curl -sL "https://github.com/blacktop/ipsw/releases/download/$V/ipsw_${V#v}_linux_x86_64.tar.gz" | tar xz ipsw
           ./ipsw version
-      - name: apfs-fuse (montage du DMG par ipsw)
+      - name: apfs-fuse
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq fuse3 libfuse3-dev bzip2 libbz2-dev cmake clang libattr1-dev zlib1g-dev >/dev/null
           git clone -q --recursive https://github.com/sgan81/apfs-fuse.git && cd apfs-fuse && mkdir build && cd build
-          cmake -DCMAKE_BUILD_TYPE=Release .. >/dev/null && make -j4 2>&1 | tail -2
+          cmake -DCMAKE_BUILD_TYPE=Release .. >/dev/null && make -j4 2>&1 | tail -1
           sudo cp apfs-fuse apfsutil /usr/local/bin/ && sudo modprobe fuse || true
-      - name: Telechargement partiel du cache dyld (iPhone17,1, iOS ${{ matrix.version }})
+      - name: Telechargement partiel du cache dyld (iPhone17,1 iOS ${{ matrix.version }})
         run: |
           mkdir -p dl && cd dl
-          ../ipsw download ipsw --device iPhone17,1 --version ${{ matrix.version }} --dyld --dyld-arch arm64e --confirm 2>&1 | tail -5
-      - name: "Extraction AGXMetal depuis le cache + desassemblage des methodes de copie"
+          ../ipsw download ipsw --device iPhone17,1 --version ${{ matrix.version }} --dyld --dyld-arch arm64e --confirm 2>&1 | tail -3
+          find . -name 'dyld_shared_cache_arm64e*' | head
+      - name: "Extraction et desassemblage des images demandees"
         run: |
           C=$(find dl -name 'dyld_shared_cache_arm64e' -type f | head -1); echo "cache: $C"; [ -n "$C" ] || { echo "cache absent"; exit 1; }
           mkdir -p sortie
-          ./ipsw dyld info "$C" --dylibs 2>/dev/null | grep -i 'agx\|TextureLayout\|Metal' | tee sortie/images_agx.txt | head -40
-          for L in $(./ipsw dyld info "$C" --dylibs 2>/dev/null | grep -io '[^ ]*AGXMetal[^ ]*' | sort -u); do
-            echo "== $L"; ./ipsw dyld extract "$C" "$L" --output sortie 2>&1 | tail -1 || true
+          for I in ${{ matrix.images }}; do
+            echo "== $I"
+            ./ipsw dyld extract "$C" "$I" --output sortie 2>&1 | tail -1 || true
+            ./ipsw dyld disass "$C" --image "$I" --demangle 2>/dev/null | gzip -6 > "sortie/${I}_${{ matrix.version }}.asm.gz" || true
+            ./ipsw dyld objc class "$C" --image "$I" 2>/dev/null | head -400 > "sortie/${I}_${{ matrix.version }}.classes.txt" || true
+            ls -la sortie | grep "$I"
           done
-          ./ipsw dyld extract "$C" Metal --output sortie 2>&1 | tail -1 || true
-          find sortie -type f -size +100k -exec ls -la {} \; | awk '{print $5, $9}'
-          # selecteurs et symboles de copie dans les binaires extraits
-          for f in $(find sortie -type f -size +100k); do
-            echo "== $f"; strings -n 10 "$f" | grep -i 'copyFromLinearBytes\|toTextureMemory\|copyFromTextureMemory\|TextureLayout' | sort -u | head -40
-          done | tee sortie/selecteurs.txt
-          # desassemblage symbolise des methodes de copie (Objective-C) de chaque image AGX
-          for L in $(./ipsw dyld info "$C" --dylibs 2>/dev/null | grep -io '[^ ]*AGXMetal[^ ]*' | sort -u); do
-            n=$(basename "$L")
-            ./ipsw dyld objc class "$C" --image "$n" 2>/dev/null | grep -i 'TextureLayout' | head -20 > "sortie/classes_${n}.txt" || true
-            ./ipsw dyld disass "$C" --image "$n" --demangle 2>/dev/null | gzip -6 > "sortie/${n}.asm.gz" || true
-            ls -la "sortie/${n}.asm.gz"
-          done
+          # ImageIO 18.7.8 : symboles cles du lecteur ATX
+          f=$(find sortie -maxdepth 1 -type f -name ImageIO | head -1)
+          if [ -n "$f" ]; then ./ipsw macho info "$f" --symbols 2>/dev/null | grep -i 'ATXReadPlugin\|ASTCTextureImp\|ASTCTwiddler\|IterateChunks' > sortie/ImageIO_${{ matrix.version }}_symboles_atx.txt || true; wc -l sortie/ImageIO_${{ matrix.version }}_symboles_atx.txt; fi
+          # AppleTextureEncoder : strings utiles
+          g=$(find sortie -maxdepth 1 -type f -name AppleTextureEncoder | head -1)
+          if [ -n "$g" ]; then strings -n 6 "$g" | grep -i 'error\|invalid\|reserved\|void.extent\|decompress' | sort -u | head -200 > sortie/ATE_${{ matrix.version }}_strings.txt || true; fi
           du -sh sortie
       - uses: actions/upload-artifact@v4
         with:
-          name: agx-cache-ios-${{ matrix.version }}-${{ github.run_number }}
+          name: imageio-ate-${{ matrix.version }}-${{ github.run_number }}
           path: sortie
           compression-level: 6
